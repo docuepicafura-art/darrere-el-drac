@@ -449,6 +449,17 @@ let editingCredit = false;
 let creditFraseImatges = 'Fotografies i material d\'arxiu cortesia de:';
 let creditFraseMusica = 'Música:';
 let creditsTecnics = [];
+let fotografies = [];
+let currentFoto = null;
+let editingFoto = false;
+let seleccioFoto = new Set();
+let filtreFoto = { text: '', cobertura: 'totes', estat: 'tots', tipus: 'tots' };
+
+async function carregaFotografies() {
+  const { data, error } = await db.from('fotografies').select('*').order('updated_at', { ascending: false });
+  if (error) { console.warn(error.message); return; }
+  fotografies = data || [];
+}
 
 /* === DIETES: helpers de dades === */
 const dietaImport = d => {
@@ -544,13 +555,13 @@ function goto(id) { cur = id; render(); if (pch) pch.track({ sec: id }); }
 function paintNav() {
   const n = $('#nav'); n.innerHTML = '';
   n.append(el('button', { class: cur === 'cal' ? 'on' : '', textContent: '📅 Calendari', onclick: () => goto('cal') }));
-  n.append(el('button', { class: cur === 'gantt' ? 'on' : '', textContent: '📊 Gantt', onclick: () => goto('gantt') }));
   n.append(el('button', { class: cur === 'drets' ? 'on' : '', textContent: '🎼 Drets', onclick: () => goto('drets') }));
   n.append(el('button', { class: cur === 'imatges' ? 'on' : '', textContent: '🖼️ Imatges', onclick: () => goto('imatges') }));
+  n.append(el('button', { class: cur === 'fotografies' ? 'on' : '', textContent: '📷 Fotografies', onclick: () => goto('fotografies') }));
   n.append(el('button', { class: cur === 'credits' ? 'on' : '', textContent: '📜 Crèdits', onclick: () => goto('credits') }));
   secs.forEach(s => n.append(el('button', { class: s.id === cur ? 'on' : '', textContent: s.name + (others(s.id).length ? ' 🟢' : ''), onclick: () => goto(s.id) })));
   if (editing) n.append(el('button', { textContent: '+ Secció', onclick: addSec }));
-  const o = ['cal','gantt','drets','imatges','credits'].includes(cur) ? [] : others(cur);
+ const o = ['cal','drets','imatges','fotografies','credits'].includes(cur) ? [] : others(cur);
   $('#who').textContent = o.length ? '🟢 ' + o.join(', ') + ' és a la secció' : '';
 }
 function addSec() { const n = { id: 's' + Date.now().toString(36), pos: (secs.length ? Math.max(...secs.map(x => x.pos)) : 0) + 1, name: 'Nova secció', notes: '', tasks: [], budget: [], files: [], text: '' }; secs.push(n); save(n); goto(n.id); }
@@ -599,9 +610,9 @@ function render() {
   paintNav();
   const app = $('#app'); app.innerHTML = '';
   if (cur === 'cal') return renderCal();
-  if (cur === 'gantt') return renderGantt();
   if (cur === 'drets') return renderDrets();
   if (cur === 'imatges') return renderImatges();
+if (cur === 'fotografies') return renderFotografies();
   if (cur === 'credits') return renderCredits();
   const s = cur_();
   if (!s) { app.textContent = 'Encara no hi ha seccions.'; return; }
@@ -1668,6 +1679,324 @@ async function importaCreditsTecnics() {
   alert('✅ ' + r.data.length + ' línies importades.');
   render();
 }
+/* ============================================================
+   MÒDUL FOTOGRAFIES
+   ============================================================ */
+
+function filtraFotografies() {
+  const q = (filtreFoto.text || '').toLowerCase().trim();
+  return fotografies.filter(f => {
+    if (filtreFoto.cobertura !== 'totes') {
+      const c = classificaCobertura(f.cobertura, f.override_cobertura).estat;
+      if (c !== filtreFoto.cobertura) return false;
+    }
+    if (filtreFoto.estat !== 'tots' && (f.estat_intern || 'pendent') !== filtreFoto.estat) return false;
+    if (filtreFoto.tipus !== 'tots' && (f.tipus || '') !== filtreFoto.tipus) return false;
+    if (!q) return true;
+    const blob = [f.titol, f.descripcio, f.autor, f.etiquetes, f.notes, f.link_procedencia, f.capitol].filter(Boolean).join(' ').toLowerCase();
+    return blob.includes(q);
+  });
+}
+
+function fotografiesSeleccionades() { return fotografies.filter(x => seleccioFoto.has(x.id)); }
+
+function novaFotografia() {
+  currentFoto = { id:null, titol:'', descripcio:'', link_procedencia:'', cobertura:'', credit_obligatori:'', any_data:'', tipus:'', autor:'', notes:'', estat_intern:'pendent', etiquetes:'', capitol:'', rellevancia:'', durada_visualitzacio:0, origen_fons:'', override_cobertura:'', override_nota:'', vincle_tasca:'', vincle_seccio_id:'', created_by: me };
+  editingFoto = true; render();
+}
+
+function obreFotografia(f) { currentFoto = JSON.parse(JSON.stringify(f)); editingFoto = false; render(); }
+
+async function desaFotografia(f) {
+  if (!f.titol || !f.titol.trim()) { alert('Cal com a mínim el títol.'); return; }
+  const payload = {
+    titol: f.titol, descripcio: f.descripcio || '', link_procedencia: f.link_procedencia || '',
+    cobertura: f.cobertura || '', credit_obligatori: f.credit_obligatori || '',
+    any_data: f.any_data || '', tipus: f.tipus || '', autor: f.autor || '',
+    notes: f.notes || '', estat_intern: f.estat_intern || 'pendent', etiquetes: f.etiquetes || '',
+    capitol: f.capitol || '', rellevancia: f.rellevancia || '', durada_visualitzacio: Number(f.durada_visualitzacio) || 0,
+    origen_fons: f.origen_fons || '', override_cobertura: f.override_cobertura || '', override_nota: f.override_nota || '',
+    vincle_tasca: f.vincle_tasca || '', vincle_seccio_id: f.vincle_seccio_id || '',
+    updated_at: new Date().toISOString(), updated_by: me
+  };
+  if (f.id) {
+    const r = await db.from('fotografies').update(payload).eq('id', f.id).select().single();
+    if (r.error) { alert('Error: ' + r.error.message); return; }
+    const i = fotografies.findIndex(x => x.id === f.id);
+    if (i >= 0) fotografies[i] = r.data; else fotografies.unshift(r.data);
+    currentFoto = r.data;
+  } else {
+    payload.created_by = me;
+    const r = await db.from('fotografies').insert(payload).select().single();
+    if (r.error) { alert('Error: ' + r.error.message); return; }
+    fotografies.unshift(r.data); currentFoto = r.data;
+  }
+  editingFoto = false; render();
+}
+
+async function esborraFotografia(f) {
+  if (!f.id) { currentFoto = null; editingFoto = false; render(); return; }
+  if (!confirm('Esborrar "' + (f.titol || '') + '"?')) return;
+  const r = await db.from('fotografies').delete().eq('id', f.id);
+  if (r.error) { alert('Error: ' + r.error.message); return; }
+  fotografies = fotografies.filter(x => x.id !== f.id);
+  seleccioFoto.delete(f.id); currentFoto = null; editingFoto = false; render();
+}
+/* === INFORMES FOTOGRAFIES === */
+
+function textInformeFotografia(f) {
+  const c = classificaCobertura(f.cobertura, f.override_cobertura);
+  const linia = '===========================================================';
+  const liniaCurta = '-----------------------------------------------------------';
+  const avui = new Date();
+  const dataGen = avui.toLocaleDateString('ca-ES', { day: '2-digit', month: 'long', year: 'numeric' });
+  const camps = [];
+  camps.push('TÍTOL: ' + (f.titol || '—'));
+  camps.push('DESCRIPCIÓ: ' + (f.descripcio || '—'));
+  camps.push('ENLLAÇ: ' + (f.link_procedencia || '—'));
+  camps.push('LLICÈNCIA: ' + (f.cobertura || '—'));
+  camps.push('CRÈDIT: ' + (f.credit_obligatori || '—'));
+  camps.push('AUTOR: ' + (f.autor || '—'));
+  camps.push('ANY: ' + (f.any_data || '—'));
+  camps.push('TIPUS: ' + (f.tipus || '—'));
+  camps.push('ETIQUETES: ' + (f.etiquetes || '—'));
+  camps.push('CAPÍTOL: ' + (f.capitol || '—'));
+  camps.push('RELLEVANCIA: ' + (f.rellevancia || '—'));
+  camps.push('DURADA: ' + (f.durada_visualitzacio || 0));
+  camps.push('ORIGEN_FONS: ' + (f.origen_fons || '—'));
+  camps.push('NOTES: ' + (f.notes || '—'));
+  const diag = [];
+  diag.push('Classificació: ' + c.text);
+  if (f.override_cobertura) diag.push('Override aplicat: ' + f.override_cobertura + (f.override_nota ? ' — ' + f.override_nota : ''));
+  diag.push('Estat intern: ' + (f.estat_intern || 'pendent'));
+  return [
+    linia, 'BADALONA COMUNICACIÓ · FITXA DE FOTOGRAFIA / DOCUMENT GRÀFIC',
+    'Documental "Darrere el drac"', linia,
+    'Data de generació: ' + dataGen, '',
+    'FITXA TÈCNICA', liniaCurta
+  ].concat(camps).concat([
+    '', 'COMPLIMENT LEGAL', liniaCurta
+  ]).concat(diag).join('\n');
+}
+
+function textInformeFotografiesAgregat(fotos) {
+  const linia = '===========================================================';
+  const liniaCurta = '-----------------------------------------------------------';
+  const avui = new Date();
+  const cnt = { ok:0, warn:0, ko:0, unk:0 };
+  fotos.forEach(f => { const c = classificaCobertura(f.cobertura, f.override_cobertura).estat; cnt[c] = (cnt[c]||0)+1; });
+  const out = [];
+  out.push(linia, 'BADALONA COMUNICACIÓ · INFORME AGREGAT DE FOTOGRAFIES', 'Documental "Darrere el drac"', linia,
+    'Data: ' + avui.toLocaleDateString('ca-ES', { day: '2-digit', month: 'long', year: 'numeric' }),
+    'Total fotografies: ' + fotos.length, '');
+  out.push('1. RESUM EXECUTIU', liniaCurta,
+    '🟢 Lliures: ' + cnt.ok,
+    '🟡 CC (atribució): ' + cnt.warn,
+    '🔴 Protegides: ' + cnt.ko,
+    '⚪ Desconegudes: ' + cnt.unk, '');
+  out.push('2. LLISTAT DE REFERÈNCIES', liniaCurta);
+  fotos.forEach((f, i) => {
+    const c = classificaCobertura(f.cobertura, f.override_cobertura);
+    out.push(String(i+1).padStart(3, ' ') + '. ' + (f.titol || '—') + '  (' + (f.any_data || '—') + ')  →  ' + c.short);
+  });
+  out.push('', '3. FITXES INDIVIDUALS', liniaCurta);
+  fotos.forEach((f, i) => {
+    out.push('', '╔══════════════════════════════════════════════════════════╗',
+      '║ FITXA ' + String(i+1).padStart(3,'0') + ' / ' + String(fotos.length).padStart(3,'0'),
+      '╚══════════════════════════════════════════════════════════╝',
+      textInformeFotografia(f));
+  });
+  return out.join('\n');
+}
+
+function renderFotografies() {
+  const app = $('#app'); app.innerHTML = '';
+  if (!currentFoto) {
+    const card = el('div', { class: 'card' });
+    card.append(el('div', { class: 'row', style: 'justify-content:space-between;align-items:center;margin:0' }, [
+      el('h2', { textContent: '📷 Fotografies i fitxes documentals', style: 'margin:0' }),
+      el('div', { class: 'row', style: 'margin:0' }, [
+        el('button', { class: 'btn', textContent: '📋 Enganxar fitxa', onclick: () => {
+          const text = prompt("Enganxa aquí el text de la fitxa (TÍTOL: ..., DESCRIPCIÓ: ..., etc.):");
+          if (!text) return;
+          
+          const extreure = (camp) => {
+            const regex = new RegExp(camp + ':\\s*([^\\n]+(?:\\n(?![' + ['TÍTOL','DESCRIPCIÓ','ENLLAÇ','LLICÈNCIA','CRÈDIT','AUTOR','ANY','TIPUS','ETIQUETES','CAPÍTOL','RELLEVANCIA','DURADA','ORIGEN_FONS','NOTES'].join('|') + ']).*)*)', 'i');
+            const match = text.match(regex);
+            return match ? match[1].trim() : '';
+          };
+
+          currentFoto = {
+            id: null,
+            titol: extreure('TÍTOL') || extreure('TITOL') || extreure('TITLE'),
+            descripcio: extreure('DESCRIPCIÓ') || extreure('DESCRIPCIO') || extreure('DESCRIPTION'),
+            link_procedencia: extreure('ENLLAÇ') || extreure('ENLLAC') || extreure('LINK'),
+            cobertura: extreure('LLICÈNCIA') || extreure('LLICENCIA') || extreure('LICENSE'),
+            credit_obligatori: extreure('CRÈDIT') || extreure('CREDIT'),
+            autor: extreure('AUTOR') || extreure('AUTHOR'),
+            any_data: extreure('ANY') || extreure('YEAR'),
+            tipus: extreure('TIPUS') || extreure('TYPE'),
+            etiquetes: extreure('ETIQUETES') || extreure('TAGS'),
+            capitol: extreure('CAPÍTOL') || extreure('CAPITOL'),
+            rellevancia: extreure('RELLEVANCIA') || extreure('RELEVANCE'),
+            durada_visualitzacio: Number(extreure('DURADA') || 0) || 0,
+            origen_fons: extreure('ORIGEN_FONS') || extreure('ORIGEN FONS'),
+            notes: extreure('NOTES'),
+            estat_intern: 'pendent',
+            override_cobertura: '',
+            override_nota: '',
+            vincle_tasca: '',
+            vincle_seccio_id: '',
+            created_by: me
+          };
+          
+          editingFoto = true; 
+          render();
+        } }),
+        el('button', { class: 'btn p', textContent: '+ Nova fotografia', onclick: () => novaFotografia() })
+      ])
+    ]));
+    card.append(el('div', { class: 'badge', style: 'margin-top:6px', textContent: 'Catàleg de fotografies i fitxes. Total: ' + fotografies.length + ' registres.' }));
+    
+    const filtres = el('div', { class: 'img-toolbar' });
+    const inp = el('input', { type: 'text', value: filtreFoto.text, placeholder: '🔍 Cercar per títol, descripció, autor, notes...' });
+    inp.addEventListener('input', () => { filtreFoto.text = inp.value; render(); });
+    filtres.append(inp);
+    filtres.append(el('select', { onchange: e => { filtreFoto.cobertura = e.target.value; render(); } }, [
+      el('option', { value: 'totes', textContent: 'Cobertura: totes', selected: filtreFoto.cobertura === 'totes' }),
+      el('option', { value: 'ok', textContent: '🟢 Lliures', selected: filtreFoto.cobertura === 'ok' }),
+      el('option', { value: 'warn', textContent: '🟡 CC', selected: filtreFoto.cobertura === 'warn' }),
+      el('option', { value: 'ko', textContent: '🔴 Protegides', selected: filtreFoto.cobertura === 'ko' }),
+      el('option', { value: 'unk', textContent: '⚪ Desconegudes', selected: filtreFoto.cobertura === 'unk' })
+    ]));
+    filtres.append(el('select', { onchange: e => { filtreFoto.estat = e.target.value; render(); } }, [el('option', { value: 'tots', textContent: 'Estat: tots', selected: filtreFoto.estat === 'tots' })].concat(ESTATS_INTERNS.map(([k,l]) => el('option', { value: k, textContent: l, selected: filtreFoto.estat === k })))));
+    card.append(filtres);
+
+    const llistaFiltrada = filtraFotografies();
+    if (!llistaFiltrada.length) {
+      card.append(el('div', { class: 'agenda-empty', textContent: fotografies.length ? 'Cap fotografia amb aquest filtre.' : 'Cap fotografia encara. Prem "+ Nova fotografia".' }));
+    } else {
+      const bar = el('div', { class: 'mr-select-bar' });
+      const n = seleccioFoto.size;
+      bar.append(el('span', { class: 'badge', textContent: n ? '📌 ' + n + ' seleccionada' + (n>1?'es':'') : 'Marca fotografies per exportar.' }));
+      const btns = el('div', { class: 'row', style: 'margin:0' });
+      btns.append(el('button', { class: 'btn s', textContent: '✅ Totes (filtrades)', onclick: () => { llistaFiltrada.forEach(i => seleccioFoto.add(i.id)); render(); } }));
+      btns.append(el('button', { class: 'btn s', textContent: '⬜ Cap', onclick: () => { seleccioFoto.clear(); render(); } }));
+      btns.append(el('button', { class: 'btn p s', textContent: '✅ Aprovar seleccionades', onclick: async () => {
+        const sel = fotografiesSeleccionades();
+        if (!sel.length) { alert('No hi ha cap fotografia seleccionada.'); return; }
+        if (!confirm('Aprovar ' + sel.length + ' fotografies? Aquestes sortiran als crèdits.')) return;
+        for (const f of sel) { const r = await db.from('fotografies').update({ estat_intern: 'aprovada', updated_at: new Date().toISOString() }).eq('id', f.id); if (!r.error) f.estat_intern = 'aprovada'; }
+        alert('✅ ' + sel.length + ' fotografies aprovades.'); seleccioFoto.clear(); render();
+      } }));
+      if (n > 0) {
+        btns.append(el('button', { class: 'btn s', textContent: '📋 Informe complet', onclick: () => {
+          const s = fotografiesSeleccionades();
+          descarregaTxt(textInformeFotografiesAgregat(s), 'Informe_Fotografies_' + new Date().toISOString().slice(0,10) + '_' + s.length + '.txt');
+        } }));
+        btns.append(el('button', { class: 'btn p s', textContent: '📄 PDF complet', onclick: () => {
+          const s = fotografiesSeleccionades();
+          obrePdf(textInformeFotografiesAgregat(s), 'Informe agregat de fotografies');
+        } }));
+      }
+      bar.append(btns);
+      card.append(bar);
+
+      const grid = el('div', { class: 'img-grid' });
+      llistaFiltrada.forEach(f => {
+        const cobertura = classificaCobertura(f.cobertura, f.override_cobertura);
+        const marcat = seleccioFoto.has(f.id);
+        const item = el('div', { class: 'img-card', style: marcat ? 'border-color:var(--ac);background:rgba(180,71,31,.05)' : '' });
+        
+        if (esURLImatge(f.link_procedencia)) {
+          item.append(el('img', { class: 'img-thumb', src: f.link_procedencia, alt: f.titol }));
+        } else {
+          item.append(el('div', { class: 'img-thumb-placeholder', textContent: '📷' }));
+        }
+
+        const body = el('div', { class: 'img-body' });
+        const topRow = el('div', { style: 'display:flex;align-items:flex-start;gap:8px;' });
+        const cb = el('input', { type: 'checkbox', checked: marcat });
+        cb.addEventListener('change', (ev) => { ev.stopPropagation(); if (cb.checked) seleccioFoto.add(f.id); else seleccioFoto.delete(f.id); render(); });
+        topRow.append(cb);
+        topRow.append(el('div', { class: 'img-title', textContent: f.titol || '(sense títol)', style: 'flex:1;cursor:pointer', onclick: () => obreFotografia(f) }));
+        body.append(topRow);
+
+        body.append(el('div', { class: 'img-meta', textContent: [f.any_data, f.tipus, f.autor].filter(Boolean).join(' · ') }));
+        const pills = el('div', { style: 'margin-top:4px;display:flex;gap:4px;flex-wrap:wrap' });
+        pills.append(el('span', { class: 'img-pill ' + cobertura.estat, textContent: cobertura.short }));
+        if (f.estat_intern) {
+          const estLbl = ESTATS_INTERNS.find(x => x[0] === f.estat_intern);
+          if (estLbl) pills.append(el('span', { class: 'img-pill unk', textContent: estLbl[1].split(' ')[1] }));
+        }
+        body.append(pills);
+
+        const actions = el('div', { class: 'img-actions' });
+        actions.append(el('button', { class: 'btn s', textContent: 'Veure', onclick: () => obreFotografia(f) }));
+        item.append(body, actions);
+        grid.append(item);
+      });
+      card.append(grid);
+    }
+    app.append(card); return;
+  }
+
+  const f = currentFoto;
+  const cobertura = classificaCobertura(f.cobertura, f.override_cobertura);
+  const card = el('div', { class: 'card' });
+  
+  const top = el('div', { class: 'row', style: 'justify-content:space-between;align-items:center;margin:0 0 12px' });
+  top.append(el('button', { class: 'btn', textContent: '← Tornar', onclick: () => { currentFoto = null; editingFoto = false; render(); } }));
+    top.append(el('div', { class: 'row', style: 'margin:0' }, [
+    el('button', { class: 'btn', textContent: editingFoto ? '👁️ Veure' : '✏️ Editar', onclick: () => { editingFoto = !editingFoto; render(); } }),
+    el('button', { class: 'btn p', textContent: '💾 Desar', onclick: async () => { await desaFotografia(f); } }),
+    el('button', { class: 'btn', textContent: '📋 Copiar informe', onclick: async () => { try { await navigator.clipboard.writeText(textInformeFotografia(f)); alert('✅ Copiat'); } catch(e){ alert('No s\'ha pogut copiar'); } } }),
+    el('button', { class: 'btn', textContent: '📄 .txt', onclick: () => descarregaTxt(textInformeFotografia(f), 'Informe_Fotografia_' + (f.titol || 'foto').replace(/[^a-z0-9._-]+/gi, '_') + '.txt') }),
+    el('button', { class: 'btn', textContent: '📄 PDF', onclick: () => obrePdf(textInformeFotografia(f), 'Fitxa de fotografia · ' + (f.titol || '')) }),
+    f.id ? el('button', { class: 'btn d', textContent: '🗑️', onclick: () => esborraFotografia(f) }) : ''
+  ].filter(Boolean)));
+  card.append(top);
+
+  card.append(el('h2', { textContent: f.titol || 'Nova fotografia', style: 'margin:0 0 10px' }));
+  if (f.link_procedencia) card.append(el('div', { class: 'badge', style: 'margin-bottom:10px;word-break:break-all' }, el('a', { href: f.link_procedencia, target: '_blank', textContent: '🔗 ' + f.link_procedencia })));
+
+  const form = el('div', { class: 'mr-form' });
+  const camp = (label, key, type, ph, full) => {
+    const l = el('label', { class: full ? 'full' : '' });
+    l.append(el('span', { textContent: label }));
+    const isTextarea = ['descripcio', 'notes'].includes(key);
+    const inp = isTextarea ? el('textarea', { value: f[key] == null ? '' : f[key], placeholder: ph || '', style: 'min-height:80px' }) : el('input', { type: type || 'text', value: f[key] == null ? '' : f[key], placeholder: ph || '' });
+    inp.disabled = !editingFoto;
+    inp.addEventListener('input', () => { if (type === 'number') f[key] = inp.value === '' ? '' : Number(inp.value); else f[key] = inp.value; });
+    l.append(inp); return l;
+  };
+  form.append(camp('TÍTOL', 'titol', 'text', 'Títol de la fotografia'));
+  form.append(camp('AUTOR', 'autor', 'text', 'Autor/Fotògraf'));
+  form.append(camp('ANY', 'any_data', 'text', 'Any o període'));
+  form.append(camp('TIPUS', 'tipus', 'text', 'Foto, postal, dibuix...'));
+  form.append(camp('LLICÈNCIA / COBERTURA', 'cobertura', 'text', 'Domini públic, CC BY...'));
+  form.append(camp('CRÈDIT OBLIGATORI', 'credit_obligatori', 'text', 'Text del crèdit'));
+  form.append(camp('ORIGEN FONS', 'origen_fons', 'text', 'Arxiu, col·lecció...'));
+  form.append(camp('ENLLAÇ', 'link_procedencia', 'url', 'https://...'));
+  form.append(camp('CAPÍTOL', 'capitol', 'text', 'Capítol del documental'));
+  form.append(camp('RELLEVANCIA', 'rellevancia', 'text', 'Alta, mitjana, baixa...'));
+  form.append(camp('DURADA', 'durada_visualitzacio', 'number', 'Segons'));
+  form.append(camp('ETIQUETES', 'etiquetes', 'text', 'separades per comes'));
+  form.append(camp('DESCRIPCIÓ', 'descripcio', 'text', 'Descripció detallada...', true));
+  form.append(camp('NOTES', 'notes', 'text', 'Notes internes...', true));
+  card.append(form);
+
+  const diag = el('div', { class: 'mr-diag' });
+  diag.append(el('h4', { textContent: '⚖️ Compliment legal' }));
+  const p = el('p');
+  p.append(el('strong', { textContent: 'Classificació: ' }), el('span', { textContent: cobertura.text }));
+  diag.append(p);
+  if (f.override_cobertura) diag.append(el('p', { class: 'badge', style: 'margin-left:14px', textContent: '↳ Override: ' + f.override_cobertura + (f.override_nota ? ' — ' + f.override_nota : '') }));
+  card.append(diag);
+
+  app.append(card);
+}
+
 function renderCredits() {
   const app = $('#app'); app.innerHTML = '';
   if (!currentCredit) {
@@ -1886,72 +2215,6 @@ function renderOverview() {
   return wrap;
 }
 
-function renderGantt() {
-  const app = $('#app'); app.innerHTML = '';
-  const tasques = [];
-  secs.forEach(s => (s.tasks || []).forEach(k => {
-    if (!k.t || !k.t.trim()) return;
-    const r = rangTasca(k); if (!r) return;
-    tasques.push({ tasca: k, seccio: s, inici: r.inici, fi: r.fi, auto: r.auto, esJornada: false, esDieta: false });
-  }));
-  secs.forEach(s => {
-    const bsec = isBudgetSec(s) ? s : null; if (!bsec || !bsec.budget) return;
-    bsec.budget.forEach(p => {
-      (p.jornades || []).forEach(j => {
-        if (!j.data) return;
-        const nPers = (j.persones_noms || []).length || Number(j.persones) || 0;
-        const tipusCalcJ = calculaTipusJornada(j.hores, j.es_laborable);
-        tasques.push({ tasca: { t: '🎬 ' + (j.concepte || p.c || 'Jornada') + ' · ' + (ETIQ_CURTA[tipusCalcJ] || '?') + ' × ' + nPers + 'p', k: 'Producció', done: !!j.cobrat, h: '' }, seccio: bsec, inici: j.data, fi: j.data, auto: false, esJornada: true, esDieta: false });
-      });
-      (p.dietes || []).forEach(d => {
-        if (!d.data) return;
-        const nPersD = (d.persones_noms || []).length || (d.persona ? 1 : 0);
-        const t = '🍽️ ' + (d.concepte || d.tipus || 'Dieta') + (nPersD ? ' (' + nPersD + 'p)' : '') + ' · ' + (d.tipus || '');
-        tasques.push({ tasca: { t, k: 'Producció', done: d.estat === 'cobrat', h: '' }, seccio: bsec, inici: d.data, fi: d.data, auto: false, esJornada: false, esDieta: true });
-      });
-    });
-  });
-  if (!tasques.length) { app.append(el('div', { class: 'card' }, el('div', { class: 'badge', textContent: 'Cap tasca amb data.' }))); return; }
-  tasques.sort((a, b) => a.inici.localeCompare(b.inici));
-  const avuiStr = avuiISO();
-  let primera = new Date(tasques[0].inici + 'T00:00:00');
-  let ultima = new Date(tasques[tasques.length - 1].fi + 'T00:00:00');
-  if (avuiStr < iso(primera)) primera = new Date(avuiStr + 'T00:00:00');
-  if (avuiStr > iso(ultima)) ultima = new Date(avuiStr + 'T00:00:00');
-  const inici = new Date(primera); inici.setDate(inici.getDate() - 2);
-  const fi = new Date(ultima); fi.setDate(fi.getDate() + 2);
-  const dies = []; const cur = new Date(inici);
-  while (cur <= fi) { dies.push(new Date(cur)); cur.setDate(cur.getDate() + 1); }
-  const total = dies.length;
-  const wrap = el('div', { class: 'card' });
-  wrap.append(el('h2', { textContent: '📊 Diagrama de Gantt' }));
-  const gantt = el('div', { class: 'gantt', style: 'grid-template-columns:240px repeat(' + total + ',minmax(24px,1fr))' });
-  let mesA = -1, cntMes = 0; const mesCells = [];
-  dies.forEach((d, idx) => { if (d.getMonth() !== mesA) { if (cntMes > 0) mesCells.push({ span: cntMes, text: mesos[mesA] + ' ' + dies[idx-1].getFullYear() }); mesA = d.getMonth(); cntMes = 1; } else cntMes++; });
-  if (cntMes > 0) mesCells.push({ span: cntMes, text: mesos[mesA] + ' ' + dies[dies.length-1].getFullYear() });
-  gantt.append(el('div', { class: 'gantt-head' }));
-  mesCells.forEach(m => gantt.append(el('div', { class: 'gantt-head month', style: 'grid-column:span ' + m.span, textContent: m.text })));
-  gantt.append(el('div', { class: 'gantt-head', textContent: 'Tasca' }));
-  dies.forEach(d => { const wkd = d.getDay() === 0 || d.getDay() === 6; const td = iso(d) === avuiStr; gantt.append(el('div', { class: 'gantt-head' + (wkd ? ' weekend' : '') + (td ? ' today' : ''), textContent: String(d.getDate()) })); });
-  tasques.forEach(({ tasca, seccio, inici, fi, auto, esJornada, esDieta }) => {
-    gantt.append(el('div', { class: 'gantt-label', title: seccio.name, textContent: tasca.t || '(sense títol)' }));
-    const si = dies.findIndex(d => iso(d) === inici);
-    const ei = dies.findIndex(d => iso(d) === fi);
-    const span = ei - si + 1;
-    for (let i = 0; i < total; i++) {
-      const d = dies[i];
-      const c = el('div', { class: 'gantt-cell' });
-      if (iso(d) === avuiStr) c.classList.add('gantt-today');
-      if (i === si && span > 0) {
-        const bClass = 'gantt-bar' + (tasca.done ? ' done' : '') + (auto ? ' auto' : '') + (esJornada ? ' gantt-bar-jornada' : '') + (esDieta ? ' diet-bar' : '') + (!esJornada && !esDieta ? ' k' + ki(tasca) : '');
-        c.append(el('div', { class: bClass, style: 'left:0;width:calc(100% * ' + span + ' + ' + (span-1) + 'px)', textContent: tasca.t || '', onclick: () => goto(seccio.id) }));
-      }
-      gantt.append(c);
-    }
-  });
-  const scroll = el('div', { class: 'gantt-wrap' }); scroll.append(gantt); wrap.append(scroll);
-  app.append(wrap);
-}
 
 function renderCal() {
   const app = $('#app'); app.innerHTML = '';
@@ -2894,6 +3157,7 @@ async function start(user) {
   await carregaDocs();
   await carregaMusicRights();
   await carregaImageRights();
+await carregaFotografies();
   await carregaCredits();
   await carregaCreditsTecnics();
   cur = 'cal'; render();
@@ -2914,6 +3178,7 @@ async function start(user) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'blocks' }, async () => { await carregaBlocks(); if (cur === 'cal' && !busy()) render(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'music_rights' }, async () => { await carregaMusicRights(); if (cur === 'drets' && !busy()) render(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'image_rights' }, async () => { await carregaImageRights(); if (cur === 'imatges' && !busy()) render(); })
+.on('postgres_changes', { event: '*', schema: 'public', table: 'fotografies' }, async () => { await carregaFotografies(); if (cur === 'fotografies' && !busy()) render(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'credits' }, async () => { await carregaCredits(); if (cur === 'credits' && !busy()) render(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'credits_tecnics' }, async () => { await carregaCreditsTecnics(); if (cur === 'credits' && !busy()) render(); })
     .subscribe();
